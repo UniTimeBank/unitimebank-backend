@@ -27,6 +27,9 @@ export class LearnerRequest {
   @Prop()
   learnerAvatar: string;
 
+  @Prop()
+  coverImage: string;
+
   @Prop({ required: true })
   skillNeeded: string;
 

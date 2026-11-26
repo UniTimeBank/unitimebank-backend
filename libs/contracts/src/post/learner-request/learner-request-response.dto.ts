@@ -18,6 +18,12 @@ export class LearnerRequestResponseDto {
   })
   learnerAvatar?: string;
 
+  @ApiPropertyOptional({
+    example: '/images/categories/laptrinh/laptrinh2.webp',
+    description: 'Ảnh bìa bài yêu cầu',
+  })
+  coverImage?: string;
+
   @ApiProperty({ example: 'Giải tích 1', description: 'Kỹ năng cần học' })
   skillNeeded: string;
 

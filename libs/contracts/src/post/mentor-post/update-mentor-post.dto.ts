@@ -32,6 +32,14 @@ export class UpdateMentorPostDto {
   description?: string;
 
   @ApiPropertyOptional({
+    example: '/images/categories/laptrinh/laptrinh2.webp',
+    description: 'Ảnh bìa bài đăng',
+  })
+  @IsString()
+  @IsOptional()
+  coverImage?: string;
+
+  @ApiPropertyOptional({
     enum: SessionType,
     example: SessionType.ONE_ON_ONE,
     description: 'Hình thức lớp học',

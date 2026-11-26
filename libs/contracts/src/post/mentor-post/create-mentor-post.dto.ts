@@ -118,6 +118,14 @@ export class CreateMentorPostDto {
   @IsOptional()
   endDate?: string;
 
+  @ApiPropertyOptional({
+    example: '/images/categories/laptrinh/laptrinh2.webp',
+    description: 'Ảnh bìa bài đăng (URL Cloudinary hoặc ảnh mẫu)',
+  })
+  @IsString()
+  @IsOptional()
+  coverImage?: string;
+
   @ApiProperty({
     type: [PostTagDto],
     description: 'Danh sách kỹ năng kèm danh mục',

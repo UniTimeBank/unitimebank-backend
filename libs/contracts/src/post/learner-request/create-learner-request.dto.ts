@@ -73,6 +73,14 @@ export class CreateLearnerRequestDto {
   shortDescription?: string;
 
   @ApiPropertyOptional({
+    example: '/images/categories/laptrinh/laptrinh2.webp',
+    description: 'Ảnh bìa bài yêu cầu (URL Cloudinary hoặc ảnh mẫu)',
+  })
+  @IsString()
+  @IsOptional()
+  coverImage?: string;
+
+  @ApiPropertyOptional({
     enum: SessionType,
     default: SessionType.ONE_ON_ONE,
     example: SessionType.ONE_ON_ONE,

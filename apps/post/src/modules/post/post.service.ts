@@ -83,6 +83,7 @@ export class PostService implements OnModuleInit {
       mentorId,
       mentorName: userSnapshot?.name || 'Mentor',
       mentorAvatar: userSnapshot?.avatar || '',
+      coverImage: dto.coverImage || '',
       title: dto.title,
       description: dto.description || '',
       shortDescription: dto.shortDescription || '',
@@ -236,6 +237,7 @@ export class PostService implements OnModuleInit {
 
     if (dto.title !== undefined) post.title = dto.title;
     if (dto.description !== undefined) post.description = dto.description;
+    if (dto.coverImage !== undefined) post.coverImage = dto.coverImage;
     if (dto.sessionType !== undefined) post.sessionType = dto.sessionType;
     if (dto.tags !== undefined) post.tags = dto.tags as any;
     if (dto.availableSlots !== undefined) post.availableSlots = dto.availableSlots as any;
@@ -286,6 +288,7 @@ export class PostService implements OnModuleInit {
       learnerId,
       learnerName: userSnapshot?.name || 'Learner',
       learnerAvatar: userSnapshot?.avatar || '',
+      coverImage: dto.coverImage || '',
       skillNeeded: dto.skillNeeded,
       category: dto.category,
       description: dto.description || '',
@@ -403,6 +406,7 @@ export class PostService implements OnModuleInit {
     if (dto.skillNeeded !== undefined) request.skillNeeded = dto.skillNeeded;
     if (dto.category !== undefined) request.category = dto.category;
     if (dto.description !== undefined) request.description = dto.description;
+    if (dto.coverImage !== undefined) request.coverImage = dto.coverImage;
     if (dto.sessionType !== undefined) request.sessionType = dto.sessionType;
     if (dto.expectedDurationMinutes !== undefined) {
       request.expectedDurationMinutes = dto.expectedDurationMinutes;
@@ -647,6 +651,7 @@ export class PostService implements OnModuleInit {
       mentorId: doc.mentorId,
       mentorName: doc.mentorName,
       mentorAvatar: doc.mentorAvatar,
+      coverImage: doc.coverImage || undefined,
       title: doc.title,
       description: doc.description,
       shortDescription: doc.shortDescription,
@@ -669,6 +674,7 @@ export class PostService implements OnModuleInit {
       learnerId: doc.learnerId,
       learnerName: doc.learnerName,
       learnerAvatar: doc.learnerAvatar,
+      coverImage: doc.coverImage || undefined,
       skillNeeded: doc.skillNeeded,
       category: doc.category,
       description: doc.description,

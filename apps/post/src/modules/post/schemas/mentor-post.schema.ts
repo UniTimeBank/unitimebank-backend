@@ -69,6 +69,9 @@ export class MentorPost {
   @Prop()
   mentorAvatar: string;
 
+  @Prop()
+  coverImage: string;
+
   @Prop({ required: true })
   title: string;
 

@@ -18,6 +18,12 @@ export class MentorPostResponseDto {
   })
   mentorAvatar?: string;
 
+  @ApiPropertyOptional({
+    example: '/images/categories/laptrinh/laptrinh2.webp',
+    description: 'Ảnh bìa bài đăng',
+  })
+  coverImage?: string;
+
   @ApiProperty({ example: 'Hướng dẫn Spring Boot Microservices từ cơ bản', description: 'Tiêu đề' })
   title: string;
 
