@@ -1450,22 +1450,32 @@ export class SessionService implements OnModuleInit {
     });
     if (!participant) throw new NotFoundException('Không tìm thấy người tham gia.');
 
-    if (
+    // Lưu trạng thái cấm vĩnh viễn NGAY LẬP TỨC trước khi xử lý thanh toán / LiveKit để đảm bảo không bao giờ bị mất lệnh cấm
+    const wasOnlineLearner =
       room.roomType === RoomType.GROUP &&
       participant.role === ParticipantRole.LEARNER &&
-      participant.connectionStatus === ConnectionStatus.ONLINE
-    ) {
-      await this.settleGroupParticipantBillingOnExit(room, participant, new Date());
-    } else {
-      participant.leftAt = new Date();
-      participant.lastHeartbeatAt = null;
-    }
+      participant.connectionStatus === ConnectionStatus.ONLINE;
 
     participant.isKicked = true;
     participant.isBlocked = true;
     participant.blockedReason = reason || 'Vi phạm quy định phòng học';
     participant.connectionStatus = ConnectionStatus.KICKED;
+    participant.leftAt = new Date();
+    participant.lastHeartbeatAt = null;
     await this.participantRepo.save(participant);
+
+    if (wasOnlineLearner) {
+      try {
+        await this.settleGroupParticipantBillingOnExit(room, participant, new Date());
+        // Giữ nguyên cờ isBlocked/isKicked/KICKED sau khi settle
+        participant.isKicked = true;
+        participant.isBlocked = true;
+        participant.connectionStatus = ConnectionStatus.KICKED;
+        await this.participantRepo.save(participant);
+      } catch (e: any) {
+        this.logger.warn(`Settle billing on block failed for ${participant.userId}: ${e?.message}`);
+      }
+    }
 
     // Ngắt kết nối LiveKit WebRTC của người bị block ngay lập tức
     if (room.livekitRoomName) {
