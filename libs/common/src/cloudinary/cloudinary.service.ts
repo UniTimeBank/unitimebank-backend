@@ -75,6 +75,45 @@ export class CloudinaryService {
     };
   }
 
+  /**
+   * Tạo signed download URL (private_download_url) để tải được cả file PDF/ZIP dạng raw bị giới hạn ACL trên Cloudinary
+   */
+  createSignedDownloadUrl(fileUrl: string): string {
+    if (!this.cloudName || !this.apiKey || !this.apiSecret) {
+      throw new BadRequestException('Cloudinary chưa được cấu hình đầy đủ');
+    }
+
+    const match = fileUrl.match(
+      /^https:\/\/res\.cloudinary\.com\/[^/]+\/(image|raw|video)\/upload\/(?:[^/]*\/)?(?:v\d+\/)?(.+)$/,
+    );
+    if (!match) {
+      return fileUrl;
+    }
+
+    const resourceType = match[1] as 'image' | 'raw' | 'video';
+    const rawPath = decodeURIComponent(match[2].split('?')[0]);
+    const expiresAt = Math.floor(Date.now() / 1000) + 5 * 60;
+
+    if (resourceType === 'raw') {
+      return cloudinary.utils.private_download_url(rawPath, '', {
+        resource_type: 'raw',
+        type: 'upload',
+        attachment: true,
+        expires_at: expiresAt,
+      });
+    }
+
+    const lastDot = rawPath.lastIndexOf('.');
+    const publicId = lastDot > 0 ? rawPath.substring(0, lastDot) : rawPath;
+    const format = lastDot > 0 ? rawPath.substring(lastDot + 1) : '';
+    return cloudinary.utils.private_download_url(publicId, format, {
+      resource_type: resourceType,
+      type: 'upload',
+      attachment: true,
+      expires_at: expiresAt,
+    });
+  }
+
   async verifyDirectUpload(options: {
     publicId: string;
     resourceType: 'image' | 'raw' | 'video';

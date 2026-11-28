@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   Controller,
+  Get,
   Post,
   Body,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -50,6 +52,18 @@ export class UploadRoutes {
     private readonly cloudinaryService: CloudinaryService,
     private readonly bookingClient: BookingClient,
   ) {}
+
+  @Get('download-url')
+  @ApiOperation({
+    summary: 'Tạo URL tải xuống có chữ ký Cloudinary cho tệp đính kèm (hỗ trợ PDF/ZIP/raw)',
+  })
+  async getSignedDownloadUrl(@Query('url') url: string) {
+    if (!url || !url.startsWith('https://res.cloudinary.com/')) {
+      throw new BadRequestException('URL tệp Cloudinary không hợp lệ');
+    }
+    const downloadUrl = this.cloudinaryService.createSignedDownloadUrl(url);
+    return { downloadUrl };
+  }
 
   @Post('signature')
   @ApiOperation({
