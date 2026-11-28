@@ -731,9 +731,6 @@ export class SessionService implements OnModuleInit {
           : 'Bạn đã bị chủ phòng chặn vĩnh viễn khỏi phòng học này do vi phạm quy chế.',
       );
     }
-    if (existingParticipant?.isKicked) {
-      throw new ForbiddenException('Bạn đã bị mời ra khỏi phòng học này.');
-    }
 
     const hostPresence = await this.getHostPresence(room.id);
     const mentorProfile = await this.getUserProfileInfo(room.mentorId);
@@ -833,12 +830,11 @@ export class SessionService implements OnModuleInit {
             : 'Bạn đã bị chủ phòng chặn vĩnh viễn khỏi phòng học này do vi phạm quy chế.',
         );
       }
-      if (participant.isKicked) {
-        throw new ForbiddenException('Bạn đã bị mời ra khỏi phòng học này.');
-      }
       const now = new Date();
       // Chú ý: activeSeconds chỉ được tích lũy chuẩn xác qua socket metering-tick (syncGroupMetering)
       // khi người dùng đã thực sự bấm "Vào phòng học ngay". Tuyệt đối không tự cộng dồn khi ở phòng chờ hoặc F5.
+      // Nếu trước đó chỉ bị "Mời ra" (isKicked = true, isBlocked = false) thì cho phép vào lại và reset isKicked
+      participant.isKicked = false;
       participant.connectionStatus = ConnectionStatus.ONLINE;
       participant.joinedAt = participant.joinedAt || now;
       participant.leftAt = null as any;
