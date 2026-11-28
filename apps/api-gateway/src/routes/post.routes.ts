@@ -16,6 +16,7 @@ import { JwtAuthGuard } from '@app/common';
 import { PostClient } from '../clients/post.client';
 import { UserClient } from '../clients/user.client';
 import { SessionClient } from '../clients/session.client';
+import { WalletClient } from '../clients/wallet.client';
 import { CommunityGateway } from '../gateways/community.gateway';
 import {
   CreateMentorPostDto,
@@ -166,13 +167,14 @@ export class PostLearnerRoutes {
     private readonly postClient: PostClient,
     private readonly userClient: UserClient,
     private readonly sessionClient: SessionClient,
+    private readonly walletClient: WalletClient,
   ) {}
 
   /** Learner tạo bài tìm người dạy */
   @Post()
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Tạo bài tìm người dạy (tự động tính 1 phút = 1 Credit)' })
+  @ApiOperation({ summary: 'Tạo bài tìm người dạy (tự động tính 1 phút = 1 Credit và ký quỹ)' })
   @ApiBody({ type: CreateLearnerRequestDto })
   @ApiResponse({ status: 201, description: 'Tạo yêu cầu thành công', type: LearnerRequestResponseDto })
   async createLearnerRequest(@Body() dto: CreateLearnerRequestDto, @Req() req: any) {
@@ -198,7 +200,26 @@ export class PostLearnerRoutes {
         };
       }
     }
-    return this.postClient.createLearnerRequest(learnerId, dto, userSnapshot);
+
+    const created: any = await this.postClient.createLearnerRequest(learnerId, dto, userSnapshot);
+    const escrowAmount = Number(created?.expectedCreditAmount || dto.expectedDurationMinutes || 60);
+
+    if (created?._id && escrowAmount > 0) {
+      try {
+        await this.walletClient.send('booking.accepted', {
+          bookingId: `learner_req_${created._id}`,
+          learnerId,
+          amount: escrowAmount,
+        });
+      } catch (err: any) {
+        // Rollback learner request nếu ký quỹ thất bại (không đủ Credit)
+        await this.postClient.cancelLearnerRequest(created._id, learnerId).catch(() => {});
+        const msg = err?.message || err?.response?.message || 'Số dư Credit khả dụng không đủ để ký quỹ cho yêu cầu học này.';
+        throw new BadRequestException(msg);
+      }
+    }
+
+    return created;
   }
 
   /** Lấy danh sách yêu cầu của chính tôi */
@@ -252,7 +273,20 @@ export class PostLearnerRoutes {
   @ApiResponse({ status: 200, description: 'Hủy thành công', type: LearnerRequestResponseDto })
   async cancelLearnerRequest(@Param('id') id: string, @Req() req: any) {
     const learnerId = req.user?.id || req.user?.sub;
-    return this.postClient.cancelLearnerRequest(id, learnerId);
+    const cancelled: any = await this.postClient.cancelLearnerRequest(id, learnerId);
+    const refundAmount = Number(cancelled?.expectedCreditAmount || cancelled?.expectedDurationMinutes || 0);
+    if (refundAmount > 0) {
+      await this.walletClient
+        .send('wallet.refundEscrow', {
+          bookingId: `learner_req_${id}`,
+          learnerId,
+          amount: refundAmount,
+          reason: 'Học viên hủy yêu cầu tìm người dạy',
+          onlyIfHeld: true,
+        })
+        .catch(() => {});
+    }
+    return cancelled;
   }
 }
 

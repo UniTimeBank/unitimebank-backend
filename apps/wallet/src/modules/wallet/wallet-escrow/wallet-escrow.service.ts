@@ -192,10 +192,11 @@ export class WalletEscrowService {
     feeAmount?: number;
     mentorId?: string;
     reason?: string;
+    onlyIfHeld?: boolean;
   }) {
     const fee = data.feeAmount || 0;
-    const refundAmount = data.amount;
-    const totalDeduct = refundAmount + fee;
+    let refundAmount = data.amount;
+    let totalDeduct = refundAmount + fee;
 
     // 1. Cập nhật bản ghi EscrowHold
     if (data.bookingId) {
@@ -203,10 +204,16 @@ export class WalletEscrowService {
         where: { bookingId: data.bookingId, status: EscrowStatus.HELD },
       });
       if (escrow) {
+        if (!refundAmount || refundAmount <= 0) {
+          refundAmount = Number(escrow.amount);
+          totalDeduct = refundAmount + fee;
+        }
         escrow.status = EscrowStatus.REFUNDED;
         escrow.releasedAt = new Date();
         escrow.releaseReason = ReleaseReason.BOOKING_CANCELLED;
         await this.escrowRepo.save(escrow);
+      } else if (data.onlyIfHeld) {
+        return { success: true, refundedAmount: 0, fee: 0 };
       }
     }
 

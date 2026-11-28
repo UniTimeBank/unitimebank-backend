@@ -2155,7 +2155,9 @@ export class SessionService implements OnModuleInit {
       .where('p.userId = :userId', { userId })
       .andWhere('p.connectionStatus = :status', { status: ConnectionStatus.ONLINE })
       .andWhere('r.roomType = :roomType', { roomType: RoomType.GROUP })
-      .andWhere('r.status = :roomStatus', { roomStatus: RoomStatus.IN_PROGRESS })
+      .andWhere('r.status IN (:...roomStatuses)', {
+        roomStatuses: [RoomStatus.IN_PROGRESS, RoomStatus.WAITING],
+      })
       .getOne();
 
     return Boolean(participant);
