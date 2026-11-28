@@ -90,19 +90,24 @@ export class UploadRoutes {
     }
 
     if (dto.purpose === 'CHAT_ATTACHMENT') {
-      if (!dto.bookingId)
-        throw new BadRequestException('CHAT_ATTACHMENT yêu cầu bookingId');
+      if (!dto.bookingId && !dto.roomId)
+        throw new BadRequestException('CHAT_ATTACHMENT yêu cầu bookingId hoặc roomId');
       this.assertSafeExtension(dto.fileName);
       this.assertFile(dto, 10 * 1024 * 1024);
-      await this.bookingClient.getBookingMessages(dto.bookingId, {
-        Authorization: req.headers.authorization,
-      });
+      if (dto.bookingId) {
+        await this.bookingClient.getBookingMessages(dto.bookingId, {
+          Authorization: req.headers.authorization,
+        });
+      }
 
       const isImage = dto.mimeType.startsWith('image/');
       const extension = this.safeExtension(dto.fileName);
       const publicId = `${userId}_${randomUUID()}${isImage ? '' : extension}`;
+      const folder = dto.bookingId
+        ? `unitimebank/chat-attachments/${dto.bookingId}`
+        : `unitimebank/room-attachments/${dto.roomId}`;
       return this.cloudinaryService.createDirectUploadSignature({
-        folder: `unitimebank/chat-attachments/${dto.bookingId}`,
+        folder,
         publicId,
         resourceType: isImage ? 'image' : 'raw',
         overwrite: false,

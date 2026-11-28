@@ -22,10 +22,15 @@ export class CreateDirectUploadSignatureDto {
   @IsIn(DIRECT_UPLOAD_PURPOSES)
   purpose: DirectUploadPurpose;
 
-  @ApiPropertyOptional({ description: 'Bắt buộc với CHAT_ATTACHMENT' })
+  @ApiPropertyOptional({ description: 'Bắt buộc với CHAT_ATTACHMENT (buổi học 1:1)' })
   @IsOptional()
   @IsString()
   bookingId?: string;
+
+  @ApiPropertyOptional({ description: 'Dùng với CHAT_ATTACHMENT trong phòng học nhóm' })
+  @IsOptional()
+  @IsString()
+  roomId?: string;
 
   @ApiProperty({ example: 'avatar.png' })
   @IsNotEmpty()
