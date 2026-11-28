@@ -76,18 +76,18 @@ export class GetActiveGroupRoomsQueryDto {
 }
 
 export class MuteParticipantDto {
-  @IsNotEmpty()
+  @IsOptional()
   @IsUUID()
-  participantId: string;
+  participantId?: string;
 
   @IsOptional()
   isMuted?: boolean;
 }
 
 export class KickParticipantDto {
-  @IsNotEmpty()
+  @IsOptional()
   @IsUUID()
-  participantId: string;
+  participantId?: string;
 
   @IsOptional()
   @IsString()
