@@ -160,6 +160,13 @@ export class WalletEscrowService {
       return { success: false, message: 'Thiếu mentorId' };
     }
 
+    if (data.roomId && (await this.walletLedgerService.hasGroupRoomSettlement(data.roomId))) {
+      this.logger.warn(
+        `[releaseGroupEscrow] Group room ${data.roomId} was already settled. Skipping duplicate release.`,
+      );
+      return { success: true, alreadyProcessed: true, creditsTransferred: 0 };
+    }
+
     // 1. Trừ escrowedBalance và cộng availableBalance, totalEarned cho Mentor
     const mentorWallet = await this.walletAccountService.findOrCreateWallet(data.mentorId);
     mentorWallet.escrowedBalance = Math.max(0, Number(mentorWallet.escrowedBalance || 0) - transferAmount);
@@ -184,6 +191,70 @@ export class WalletEscrowService {
     );
 
     return { success: true, creditsTransferred: transferAmount };
+  }
+
+  /**
+   * Hoàn trả toàn bộ quỹ ký quỹ phòng học nhóm về từng học viên khi khiếu nại được chấp nhận (wallet.refundGroupEscrow)
+   */
+  async refundGroupEscrow(data: {
+    roomId: string;
+    mentorId: string;
+    refunds: Array<{ learnerId: string; amount: number }>;
+    reason?: string;
+  }) {
+    this.logger.log(
+      `[refundGroupEscrow] Starting for room ${data.roomId}, mentor ${data.mentorId}, learners: ${data.refunds?.length || 0}`,
+    );
+
+    if (!data.roomId || !data.mentorId) {
+      return { success: false, message: 'Thiếu roomId hoặc mentorId' };
+    }
+
+    if (await this.walletLedgerService.hasGroupRoomSettlement(data.roomId)) {
+      this.logger.warn(
+        `[refundGroupEscrow] Group room ${data.roomId} was already settled. Skipping duplicate refund.`,
+      );
+      return { success: true, alreadyProcessed: true, totalRefunded: 0, refundedCount: 0 };
+    }
+
+    const validRefunds = (data.refunds || [])
+      .map((r) => ({ learnerId: String(r.learnerId || '').trim(), amount: Number(r.amount) || 0 }))
+      .filter((r) => r.learnerId && r.amount > 0);
+
+    const totalRefunded = validRefunds.reduce((sum, r) => sum + r.amount, 0);
+    if (totalRefunded <= 0) {
+      return { success: true, totalRefunded: 0, refundedCount: 0 };
+    }
+
+    // 1. Trừ tổng quỹ tạm giữ ở ví Mentor
+    const mentorWallet = await this.walletAccountService.findOrCreateWallet(data.mentorId);
+    mentorWallet.escrowedBalance = Math.max(0, Number(mentorWallet.escrowedBalance || 0) - totalRefunded);
+    await this.walletAccountService['walletRepo'].save(mentorWallet);
+
+    // 2. Hoàn đúng số Credit đã bị trừ về ví khả dụng của từng học viên
+    for (const item of validRefunds) {
+      const learnerWallet = await this.walletAccountService.findOrCreateWallet(item.learnerId);
+      learnerWallet.availableBalance = Number(learnerWallet.availableBalance) + item.amount;
+      learnerWallet.totalSpent = Math.max(0, Number(learnerWallet.totalSpent || 0) - item.amount);
+      const savedLearnerWallet = await this.walletAccountService['walletRepo'].save(learnerWallet);
+
+      await this.walletLedgerService.recordEntry({
+        walletId: savedLearnerWallet.id,
+        userId: item.learnerId,
+        direction: LedgerDirection.CREDIT,
+        entryType: EntryType.CANCELLATION_REFUND,
+        amount: item.amount,
+        balanceAfter: savedLearnerWallet.availableBalance,
+        referenceId: data.roomId,
+        referenceKind: ReferenceKind.SESSION_ROOM,
+      });
+    }
+
+    this.logger.log(
+      `[refundGroupEscrow] Successfully refunded ${totalRefunded} credits to ${validRefunds.length} learner(s) for room ${data.roomId}`,
+    );
+
+    return { success: true, totalRefunded, refundedCount: validRefunds.length };
   }
 
   /**

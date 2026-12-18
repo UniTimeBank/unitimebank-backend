@@ -368,4 +368,34 @@ export class SessionController {
       return false;
     }
   }
+
+  @MessagePattern('session.findGroupRoomById')
+  async findGroupRoomById(@Payload() data: { roomId: string }) {
+    try {
+      return await this.sessionService.findGroupRoomByIdInternal(data?.roomId);
+    } catch (err: any) {
+      this.logger.error(`[session.findGroupRoomById] Error:`, err?.stack || err);
+      return null;
+    }
+  }
+
+  @MessagePattern('session.markGroupRoomDisputed')
+  async markGroupRoomDisputed(@Payload() data: { roomId: string; isDisputed: boolean }) {
+    try {
+      return await this.sessionService.markGroupRoomDisputedInternal(data?.roomId, data?.isDisputed);
+    } catch (err: any) {
+      this.logger.error(`[session.markGroupRoomDisputed] Error:`, err?.stack || err);
+      return null;
+    }
+  }
+
+  @MessagePattern('session.updateRoomStatus')
+  async updateRoomStatus(@Payload() data: { roomId: string; status: any }) {
+    try {
+      return await this.sessionService.updateRoomStatusInternal(data?.roomId, data?.status);
+    } catch (err: any) {
+      this.logger.error(`[session.updateRoomStatus] Error:`, err?.stack || err);
+      return null;
+    }
+  }
 }

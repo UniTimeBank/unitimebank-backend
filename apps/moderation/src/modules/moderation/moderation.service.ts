@@ -54,6 +54,8 @@ export class ModerationService implements OnModuleInit {
     private readonly bookingClient: ClientProxy,
     @Inject('WALLET_SERVICE')
     private readonly walletClient: ClientProxy,
+    @Inject('SESSION_SERVICE')
+    private readonly sessionClient: ClientProxy,
   ) { }
 
   async onModuleInit() {
@@ -671,12 +673,13 @@ export class ModerationService implements OnModuleInit {
       }
     }
 
-    // Nếu học viên báo cáo buổi học 1:1 đang diễn ra/đã xác nhận -> chuyển trạng thái sang DISPUTED để tạm giữ Credit ký quỹ
+    // Nếu học viên báo cáo buổi học 1:1 hoặc phòng học nhóm -> đánh dấu tranh chấp để tạm giữ Credit ký quỹ
     if (targetType === ReportTargetType.SESSION && targetId) {
       try {
         const booking: any = await firstValueFrom(
           this.bookingClient.send('booking.findById', { id: targetId }).pipe(timeout(5000)),
-        );
+        ).catch(() => null);
+
         if (
           booking &&
           String(booking.learnerId) === String(reporterId) &&
@@ -707,10 +710,51 @@ export class ModerationService implements OnModuleInit {
           this.logger.log(
             `[createReport] Marked booking ${booking.id} as DISPUTED (${amount} Credit frozen) for report ${savedReport.id}`,
           );
+        } else if (!booking) {
+          // Thử kiểm tra xem targetId có phải phòng học nhóm hay không
+          const room: any = await firstValueFrom(
+            this.sessionClient
+              .send('session.findGroupRoomById', { roomId: targetId })
+              .pipe(timeout(5000)),
+          ).catch(() => null);
+
+          if (
+            room &&
+            room.roomType === 'GROUP' &&
+            String(room.mentorId) !== String(reporterId) &&
+            String(targetUserId) === String(room.mentorId) &&
+            ['SCHEDULED', 'WAITING', 'IN_PROGRESS'].includes(String(room.status).toUpperCase())
+          ) {
+            const wasAlreadyDisputed = Boolean(room.isDisputed);
+            if (!wasAlreadyDisputed) {
+              await firstValueFrom(
+                this.sessionClient
+                  .send('session.markGroupRoomDisputed', { roomId: room.id, isDisputed: true })
+                  .pipe(timeout(5000)),
+              );
+              this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
+                userId: room.mentorId,
+                title: 'Phòng học nhóm đang có báo cáo tranh chấp ⚠️',
+                content: `Một học viên đã gửi báo cáo vi phạm cho phòng học nhóm "${room.title}". Khi phòng kết thúc, toàn bộ quỹ Credit tạm giữ sẽ được giữ lại và chỉ giải ngân sau khi Kiểm duyệt viên xem xét.`,
+                type: 'MODERATION',
+                referenceId: savedReport.id,
+              });
+              this.logger.log(
+                `[createReport] Marked group room ${room.id} as isDisputed=true for report ${savedReport.id}`,
+              );
+            }
+            this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
+              userId: reporterId,
+              title: 'Báo cáo phòng học nhóm đã được tiếp nhận 🛡️',
+              content: `Báo cáo vi phạm của bạn cho phòng học nhóm "${room.title}" đã được ghi nhận. Khi phòng kết thúc, toàn bộ quỹ Credit sẽ được tạm giữ cho đến khi Kiểm duyệt viên xử lý.`,
+              type: 'MODERATION',
+              referenceId: savedReport.id,
+            });
+          }
         }
-      } catch (bookingErr) {
+      } catch (sessionErr) {
         this.logger.warn(
-          `[createReport] Could not freeze escrow for session ${targetId} (report ${savedReport.id}): ${(bookingErr as any)?.message || bookingErr}`,
+          `[createReport] Could not freeze escrow for session ${targetId} (report ${savedReport.id}): ${(sessionErr as any)?.message || sessionErr}`,
         );
       }
     }
@@ -794,11 +838,24 @@ export class ModerationService implements OnModuleInit {
             }
           | undefined;
 
+        let roomInfo:
+          | {
+              id: string;
+              title?: string;
+              status: string;
+              isDisputed: boolean;
+              totalPoolCredits: number;
+              mentorId: string;
+              learnerCount: number;
+              escrowFrozen: boolean;
+            }
+          | undefined;
+
         if (r.targetType === ReportTargetType.SESSION && r.targetId) {
           try {
             const booking: any = await firstValueFrom(
               this.bookingClient.send('booking.findById', { id: r.targetId }).pipe(timeout(3000)),
-            );
+            ).catch(() => null);
             if (booking) {
               bookingInfo = {
                 id: booking.id,
@@ -809,9 +866,27 @@ export class ModerationService implements OnModuleInit {
                 learnerId: booking.learnerId,
                 escrowFrozen: String(booking.status).toUpperCase() === 'DISPUTED',
               };
+            } else {
+              const room: any = await firstValueFrom(
+                this.sessionClient
+                  .send('session.findGroupRoomById', { roomId: r.targetId })
+                  .pipe(timeout(3000)),
+              ).catch(() => null);
+              if (room && room.roomType === 'GROUP') {
+                roomInfo = {
+                  id: room.id,
+                  title: room.title,
+                  status: room.status,
+                  isDisputed: Boolean(room.isDisputed),
+                  totalPoolCredits: Number(room.totalPoolCredits) || 0,
+                  mentorId: room.mentorId,
+                  learnerCount: Array.isArray(room.refunds) ? room.refunds.length : 0,
+                  escrowFrozen: String(room.status).toUpperCase() === 'DISPUTED',
+                };
+              }
             }
           } catch {
-            // Bỏ qua nếu không thể tải thông tin booking (tránh làm lỗi danh sách báo cáo)
+            // Bỏ qua nếu không thể tải thông tin booking/room (tránh làm lỗi danh sách báo cáo)
           }
         }
 
@@ -834,8 +909,10 @@ export class ModerationService implements OnModuleInit {
           reportedUserId: r.targetUserId,
           reportedUserName: reported.name,
           reportedUserAvatar: reported.avatar,
-          bookingId: r.targetType === ReportTargetType.SESSION ? r.targetId : undefined,
+          bookingId: bookingInfo ? bookingInfo.id : r.targetType === ReportTargetType.SESSION && !roomInfo ? r.targetId : undefined,
           bookingInfo,
+          roomId: roomInfo ? roomInfo.id : undefined,
+          roomInfo,
           status: statusMap[r.status] || r.status,
           rawStatus: r.status,
           createdAt: r.submittedAt instanceof Date ? r.submittedAt.toISOString() : r.submittedAt,
@@ -991,6 +1068,128 @@ export class ModerationService implements OnModuleInit {
           this.logger.log(
             `[resolveReport] Refunded ${escrowedAmount} escrowed Credit for booking ${booking.id} to learner ${booking.learnerId}`,
           );
+        }
+      } else if (!booking) {
+        // Kiểm tra phòng học nhóm đang có tranh chấp
+        const room: any = await firstValueFrom(
+          this.sessionClient
+            .send('session.findGroupRoomById', { roomId: report.targetId })
+            .pipe(timeout(5000)),
+        ).catch((err) => {
+          this.logger.warn(
+            `[resolveReport] Could not fetch group room ${report.targetId}: ${(err as any)?.message || err}`,
+          );
+          return null;
+        });
+
+        const isRoomDisputed = Boolean(
+          room &&
+            room.roomType === 'GROUP' &&
+            (String(room.status).toUpperCase() === 'DISPUTED' || room.isDisputed),
+        );
+
+        if (isRoomDisputed) {
+          const action =
+            dto.escrowAction ||
+            (mappedDecision === ModerationDecisionType.NO_ACTION
+              ? 'RELEASE_TO_MENTOR'
+              : 'REFUND_TO_LEARNER');
+          const totalPool = Number(room.totalPoolCredits) || 0;
+          const refunds: Array<{ learnerId: string; amount: number }> = Array.isArray(room.refunds)
+            ? room.refunds
+            : [];
+
+          if (String(room.status).toUpperCase() !== 'DISPUTED') {
+            // Phòng học nhóm vẫn đang mở
+            if (action === 'RELEASE_TO_MENTOR') {
+              await firstValueFrom(
+                this.sessionClient
+                  .send('session.markGroupRoomDisputed', { roomId: room.id, isDisputed: false })
+                  .pipe(timeout(5000)),
+              );
+              reporterEscrowNote = ` Cờ tạm giữ quỹ phòng học nhóm đã được gỡ bỏ; quỹ Credit sẽ được giải ngân cho Người hướng dẫn khi phòng kết thúc.`;
+              targetEscrowNote = ` Cờ tạm giữ quỹ phòng học nhóm đã được gỡ bỏ; bạn sẽ nhận Credit bình thường khi phòng kết thúc.`;
+            } else {
+              throw new BadRequestException(
+                'Phòng học nhóm vẫn đang diễn ra. Vui lòng đợi phòng đóng để chốt số phút học trước khi hoàn Credit cho học viên.',
+              );
+            }
+          } else {
+            // Phòng học nhóm đã đóng & đang tạm giữ quỹ (DISPUTED)
+            if (action === 'RELEASE_TO_MENTOR') {
+              if (totalPool > 0) {
+                const releaseRes: any = await firstValueFrom(
+                  this.walletClient
+                    .send('wallet.releaseGroupEscrow', {
+                      roomId: room.id,
+                      mentorId: room.mentorId,
+                      amount: totalPool,
+                    })
+                    .pipe(timeout(8000)),
+                );
+                if (releaseRes && releaseRes.success === false) {
+                  throw new BadRequestException(
+                    releaseRes.message || 'Không thể giải ngân quỹ Credit phòng học nhóm cho Người hướng dẫn',
+                  );
+                }
+              }
+              await firstValueFrom(
+                this.sessionClient
+                  .send('session.updateRoomStatus', { roomId: room.id, status: 'COMPLETED' })
+                  .pipe(timeout(5000)),
+              );
+              reporterEscrowNote = ` Toàn bộ quỹ ${totalPool} Credit của phòng học nhóm đã được giải ngân cho Người hướng dẫn.`;
+              targetEscrowNote = ` Toàn bộ quỹ ${totalPool} Credit của phòng học nhóm đã được cộng vào ví của bạn.`;
+              this.logger.log(
+                `[resolveReport] Released ${totalPool} group escrowed Credit for room ${room.id} to mentor ${room.mentorId}`,
+              );
+            } else if (action === 'REFUND_TO_LEARNER') {
+              if (totalPool > 0 && refunds.length > 0) {
+                const refundRes: any = await firstValueFrom(
+                  this.walletClient
+                    .send('wallet.refundGroupEscrow', {
+                      roomId: room.id,
+                      mentorId: room.mentorId,
+                      refunds,
+                      reason: 'Hoàn tiền do khiếu nại phòng học nhóm được chấp nhận',
+                    })
+                    .pipe(timeout(8000)),
+                );
+                if (refundRes && refundRes.success === false) {
+                  throw new BadRequestException(
+                    refundRes.message || 'Không thể hoàn quỹ Credit phòng học nhóm cho học viên',
+                  );
+                }
+                // Thông báo cho các học viên khác trong phòng đã được hoàn tiền
+                for (const item of refunds) {
+                  if (String(item.learnerId) !== String(report.reporterId)) {
+                    this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
+                      userId: item.learnerId,
+                      title: 'Hoàn trả Credit phòng học nhóm 🛡️',
+                      content: `Khiếu nại đối với phòng học nhóm "${room.title}" đã được Ban quản trị chấp nhận. Khoản ${item.amount} Credit bạn đã đóng đã được hoàn lại vào ví.`,
+                      type: 'MODERATION',
+                      referenceId: report.id,
+                    });
+                  }
+                }
+              }
+              await firstValueFrom(
+                this.sessionClient
+                  .send('session.updateRoomStatus', { roomId: room.id, status: 'CANCELLED' })
+                  .pipe(timeout(5000)),
+              );
+              const reporterRefund = refunds.find(
+                (item) => String(item.learnerId) === String(report.reporterId),
+              );
+              reporterEscrowNote = reporterRefund
+                ? ` Toàn bộ quỹ ${totalPool} Credit đã được hoàn trả cho các học viên (bạn nhận lại ${reporterRefund.amount} Credit).`
+                : ` Toàn bộ quỹ ${totalPool} Credit của phòng học nhóm đã được hoàn lại cho các học viên đã đóng.`;
+              targetEscrowNote = ` Toàn bộ quỹ ${totalPool} Credit của phòng học nhóm đã được hoàn lại cho ${refunds.length} học viên do khiếu nại được chấp nhận.`;
+              this.logger.log(
+                `[resolveReport] Refunded ${totalPool} group escrowed Credit for room ${room.id} to ${refunds.length} learner(s)`,
+              );
+            }
+          }
         }
       }
     }

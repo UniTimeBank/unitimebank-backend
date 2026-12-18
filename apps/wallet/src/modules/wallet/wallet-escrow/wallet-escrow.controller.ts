@@ -107,4 +107,25 @@ export class WalletEscrowController {
     if (!data?.roomId || !data?.mentorId) return;
     return this.walletEscrowService.releaseGroupEscrow(data);
   }
+
+  // ════════════════════════════════════════════════════════════════
+  // 6. REFUND GROUP ESCROW: wallet.refundGroupEscrow (Event + Message)
+  // ════════════════════════════════════════════════════════════════
+  @EventPattern('wallet.refundGroupEscrow')
+  async handleRefundGroupEscrowEvent(
+    @Payload() data: { roomId: string; mentorId: string; refunds: Array<{ learnerId: string; amount: number }>; reason?: string },
+  ) {
+    this.logger.log(`[Event wallet.refundGroupEscrow] Received: ${JSON.stringify(data)}`);
+    if (!data?.roomId || !data?.mentorId) return;
+    return this.walletEscrowService.refundGroupEscrow(data);
+  }
+
+  @MessagePattern('wallet.refundGroupEscrow')
+  async handleRefundGroupEscrowMessage(
+    @Payload() data: { roomId: string; mentorId: string; refunds: Array<{ learnerId: string; amount: number }>; reason?: string },
+  ) {
+    this.logger.log(`[Message wallet.refundGroupEscrow] Received: ${JSON.stringify(data)}`);
+    if (!data?.roomId || !data?.mentorId) return;
+    return this.walletEscrowService.refundGroupEscrow(data);
+  }
 }

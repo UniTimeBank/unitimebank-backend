@@ -45,6 +45,22 @@ export class WalletLedgerService {
   }
 
   /**
+   * Kiểm tra xem quỹ phòng học nhóm (roomId) đã được giải ngân hoặc hoàn trả trước đó chưa (chống xử lý trùng)
+   */
+  async hasGroupRoomSettlement(roomId: string): Promise<boolean> {
+    if (!roomId) return false;
+    const existing = await this.ledgerRepo
+      .createQueryBuilder('entry')
+      .where('entry.reference_id = :roomId', { roomId })
+      .andWhere('entry.reference_kind = :kind', { kind: ReferenceKind.SESSION_ROOM })
+      .andWhere('entry.entry_type IN (:...types)', {
+        types: [EntryType.ESCROW_RELEASE, EntryType.CANCELLATION_REFUND],
+      })
+      .getOne();
+    return Boolean(existing);
+  }
+
+  /**
    * Truy vấn lịch sử giao dịch sổ cái kèm bộ lọc và phân trang
    */
   async getHistory(

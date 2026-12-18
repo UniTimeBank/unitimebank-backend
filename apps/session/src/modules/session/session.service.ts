@@ -83,10 +83,20 @@ export class SessionService implements OnModuleInit {
           ALTER TABLE "room_session" ADD COLUMN IF NOT EXISTS "host_disconnected_at" TIMESTAMPTZ NULL;
           ALTER TABLE "room_session" ADD COLUMN IF NOT EXISTS "skills" TEXT[] NULL;
           ALTER TABLE "room_session" ADD COLUMN IF NOT EXISTS "cover_image" TEXT NULL;
+          ALTER TABLE "room_session" ADD COLUMN IF NOT EXISTS "is_disputed" BOOLEAN NOT NULL DEFAULT false;
         EXCEPTION
           WHEN others THEN null;
         END $$;
       `);
+      try {
+        await this.roomRepo.query(
+          `ALTER TYPE "room_session_status_enum" ADD VALUE IF NOT EXISTS 'DISPUTED';`,
+        );
+      } catch (enumErr) {
+        this.logger.warn(
+          `Could not add DISPUTED to room_session_status_enum (may already exist or use different type): ${(enumErr as any)?.message || enumErr}`,
+        );
+      }
       await this.roomRepo.query(`
         DO $$
         BEGIN
@@ -1014,6 +1024,16 @@ export class SessionService implements OnModuleInit {
       throw new ForbiddenException('Chỉ chủ phòng (Mentor) mới có quyền đóng phòng học này.');
     }
 
+    if ([RoomStatus.COMPLETED, RoomStatus.CANCELLED, RoomStatus.DISPUTED].includes(room.status)) {
+      return {
+        roomId,
+        status: room.status,
+        closedAt: room.closedAt,
+        creditsTransferred: 0,
+        escrowFrozen: room.status === RoomStatus.DISPUTED,
+      };
+    }
+
     const activeLearners = await this.participantRepo.find({
       where: {
         roomId,
@@ -1036,6 +1056,24 @@ export class SessionService implements OnModuleInit {
     );
 
     // 2. Giải phóng toàn bộ quỹ tạm giữ (Group Escrow) sang ví khả dụng của Mentor khi đóng phòng
+    // Nếu phòng đang có báo cáo tranh chấp (isDisputed) -> tạm giữ quỹ chờ Kiểm duyệt viên xử lý
+    const isFrozen = Boolean(room.isDisputed) && totalPoolCredits > 0;
+    if (isFrozen) {
+      room.status = RoomStatus.DISPUTED;
+      room.closedAt = closedAt;
+      await this.roomRepo.save(room);
+      this.logger.log(
+        `[closeGroupRoom] Room ${roomId} is disputed — froze ${totalPoolCredits} credits in escrow pending moderation`,
+      );
+      return {
+        roomId,
+        status: RoomStatus.DISPUTED,
+        closedAt: room.closedAt,
+        creditsTransferred: 0,
+        escrowFrozen: true,
+      };
+    }
+
     if (totalPoolCredits > 0) {
       try {
         await firstValueFrom(
@@ -1068,6 +1106,7 @@ export class SessionService implements OnModuleInit {
       status: RoomStatus.COMPLETED,
       closedAt: room.closedAt,
       creditsTransferred: totalPoolCredits,
+      escrowFrozen: false,
     };
   }
 
@@ -1180,6 +1219,7 @@ export class SessionService implements OnModuleInit {
       title: room.title,
       mentorId: room.mentorId,
       status: room.status,
+      isDisputed: Boolean(room.isDisputed || room.status === RoomStatus.DISPUTED),
       openedAt: room.openedAt || new Date(),
       accumulatedCredits: totalPoolCredits,
       totalLearnersCount: learners.length,
@@ -1255,7 +1295,10 @@ export class SessionService implements OnModuleInit {
       .createQueryBuilder('room')
       .leftJoinAndSelect('room.participants', 'participant')
       .where('room.roomType = :type', { type: RoomType.GROUP })
-      .andWhere('room.status = :status', { status: RoomStatus.COMPLETED })
+      .andWhere('room.status IN (:...statuses)', {
+        statuses: [RoomStatus.COMPLETED, RoomStatus.DISPUTED, RoomStatus.CANCELLED],
+      })
+      .andWhere('room.closedAt IS NOT NULL')
       .andWhere(
         '(room.mentorId = :userId OR EXISTS (SELECT 1 FROM room_participant rp WHERE rp.room_id = room.id AND rp.user_id = :userId))',
         { userId },
@@ -1310,6 +1353,7 @@ export class SessionService implements OnModuleInit {
         myCreditCharged,
         totalCreditsEarned,
         status: r.status,
+        isDisputed: Boolean(r.isDisputed || r.status === RoomStatus.DISPUTED),
         isHost,
       };
     });
@@ -1997,33 +2041,44 @@ export class SessionService implements OnModuleInit {
       0,
     );
 
-    if (totalPoolCredits > 0) {
-      try {
-        await firstValueFrom(
-          this.walletClient
-            .send('wallet.releaseGroupEscrow', {
-              roomId: room.id,
-              mentorId: room.mentorId,
-              amount: totalPoolCredits,
-            })
-            .pipe(timeout(8000)),
-        );
-        this.logger.log(
-          `[killGroupRoomDueToHostAbsence] Đã giải phóng ${totalPoolCredits} credits cho mentor ${room.mentorId} của phòng ${room.id}`,
-        );
-      } catch (err) {
-        this.logger.error(
-          `[killGroupRoomDueToHostAbsence] Lỗi giải ngân escrow cho phòng ${room.id}:`,
-          err,
-        );
+    const isFrozen = Boolean(room.isDisputed) && totalPoolCredits > 0;
+    if (isFrozen) {
+      this.logger.log(
+        `[killGroupRoomDueToHostAbsence] Phòng ${room.id} đang có tranh chấp — tạm giữ ${totalPoolCredits} credits chờ Kiểm duyệt viên xử lý`,
+      );
+      room.status = RoomStatus.DISPUTED;
+      room.closedAt = closedAt;
+      room.closeReason = RoomCloseReason.HOST_ABSENT_TIMEOUT;
+      await this.roomRepo.save(room);
+    } else {
+      if (totalPoolCredits > 0) {
+        try {
+          await firstValueFrom(
+            this.walletClient
+              .send('wallet.releaseGroupEscrow', {
+                roomId: room.id,
+                mentorId: room.mentorId,
+                amount: totalPoolCredits,
+              })
+              .pipe(timeout(8000)),
+          );
+          this.logger.log(
+            `[killGroupRoomDueToHostAbsence] Đã giải phóng ${totalPoolCredits} credits cho mentor ${room.mentorId} của phòng ${room.id}`,
+          );
+        } catch (err) {
+          this.logger.error(
+            `[killGroupRoomDueToHostAbsence] Lỗi giải ngân escrow cho phòng ${room.id}:`,
+            err,
+          );
+        }
       }
-    }
 
-    // 3. Đóng phòng và lưu lý do HOST_ABSENT_TIMEOUT
-    room.status = RoomStatus.COMPLETED;
-    room.closedAt = closedAt;
-    room.closeReason = RoomCloseReason.HOST_ABSENT_TIMEOUT;
-    await this.roomRepo.save(room);
+      // 3. Đóng phòng và lưu lý do HOST_ABSENT_TIMEOUT
+      room.status = RoomStatus.COMPLETED;
+      room.closedAt = closedAt;
+      room.closeReason = RoomCloseReason.HOST_ABSENT_TIMEOUT;
+      await this.roomRepo.save(room);
+    }
 
     // 4. Giải phóng phòng LiveKit để ngắt toàn bộ kết nối WebRTC ngay lập tức
     if (room.livekitRoomName) {
@@ -2184,5 +2239,72 @@ export class SessionService implements OnModuleInit {
       .getOne();
 
     return Boolean(participant);
+  }
+
+  /**
+   * Internal RPC: Lấy thông tin phòng học nhóm kèm danh sách đóng góp Credit của từng học viên (phục vụ Moderation)
+   */
+  async findGroupRoomByIdInternal(roomId: string) {
+    if (!roomId) return null;
+    const room = await this.roomRepo.findOne({ where: { id: roomId } });
+    if (!room || room.roomType !== RoomType.GROUP) return null;
+
+    const learners = await this.participantRepo.find({
+      where: { roomId: room.id, role: ParticipantRole.LEARNER },
+    });
+
+    const refundMap = new Map<string, number>();
+    let totalPoolCredits = 0;
+    for (const l of learners) {
+      const charged = Number(l.creditCharged) || 0;
+      if (charged > 0) {
+        totalPoolCredits += charged;
+        refundMap.set(l.userId, (refundMap.get(l.userId) || 0) + charged);
+      }
+    }
+
+    const refunds = Array.from(refundMap.entries()).map(([learnerId, amount]) => ({
+      learnerId,
+      amount,
+    }));
+
+    return {
+      id: room.id,
+      title: room.title || 'Phòng học nhóm trực tuyến',
+      roomType: room.roomType,
+      status: room.status,
+      isDisputed: Boolean(room.isDisputed),
+      mentorId: room.mentorId,
+      totalPoolCredits,
+      refunds,
+    };
+  }
+
+  /**
+   * Internal RPC: Bật/tắt cờ tranh chấp (isDisputed) cho phòng học nhóm đang mở
+   */
+  async markGroupRoomDisputedInternal(roomId: string, isDisputed: boolean) {
+    const room = await this.roomRepo.findOne({ where: { id: roomId } });
+    if (!room) return null;
+    room.isDisputed = Boolean(isDisputed);
+    await this.roomRepo.save(room);
+    return { id: room.id, status: room.status, isDisputed: room.isDisputed };
+  }
+
+  /**
+   * Internal RPC: Cập nhật trạng thái phòng học nhóm sau khi Kiểm duyệt viên quyết toán tranh chấp
+   */
+  async updateRoomStatusInternal(roomId: string, status: RoomStatus) {
+    const room = await this.roomRepo.findOne({ where: { id: roomId } });
+    if (!room) return null;
+    room.status = status;
+    if (status === RoomStatus.COMPLETED || status === RoomStatus.CANCELLED) {
+      room.isDisputed = false;
+      if (!room.closedAt) {
+        room.closedAt = new Date();
+      }
+    }
+    await this.roomRepo.save(room);
+    return { id: room.id, status: room.status, isDisputed: room.isDisputed };
   }
 }

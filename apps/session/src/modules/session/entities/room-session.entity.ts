@@ -49,6 +49,9 @@ export class RoomSession {
   @Column({ name: 'host_disconnected_at', type: 'timestamptz', nullable: true })
   hostDisconnectedAt?: Date | null;
 
+  @Column({ name: 'is_disputed', type: 'boolean', default: false })
+  isDisputed: boolean;
+
   @Column({ type: 'varchar', length: 255, nullable: true })
   title?: string;
 
