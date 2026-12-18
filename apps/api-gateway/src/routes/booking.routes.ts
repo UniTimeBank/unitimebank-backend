@@ -7,6 +7,7 @@ import {
   Query,
   Req,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
 import {
@@ -67,6 +68,59 @@ export class BookingRoutes {
     return req.headers.authorization ? { Authorization: req.headers.authorization } : {};
   }
 
+  private async assertLearnerWarningQuota(
+    userId: string,
+    roleScore: number,
+    headers: Record<string, string>,
+    excludeBookingId?: string,
+  ) {
+    const res = await this.bookingClient.getMyBookings('', headers);
+    const items: any[] = Array.isArray(res?.items) ? res.items : [];
+    const activeStatuses = [
+      'PENDING_MENTOR_APPROVAL',
+      'PENDING_LEARNER_APPROVAL',
+      'CONFIRMED',
+      'STARTED',
+    ];
+    const activeCount = items.filter(
+      (b) =>
+        String(b.id) !== String(excludeBookingId || '') &&
+        String(b.learnerId) === String(userId) &&
+        activeStatuses.includes(String(b.status).toUpperCase()),
+    ).length;
+    if (activeCount >= 1) {
+      throw new ForbiddenException(
+        `Điểm uy tín Người học của bạn đang ở mức Cảnh báo (${roleScore}/100). Bạn chỉ được có tối đa 1 lịch học 1:1 đang chờ hoặc đang mở cùng lúc (vẫn có thể tham gia phòng học nhóm).`,
+      );
+    }
+  }
+
+  private async assertMentorWarningQuota(
+    userId: string,
+    roleScore: number,
+    headers: Record<string, string>,
+    excludeBookingId?: string,
+  ) {
+    const res = await this.bookingClient.getMyBookings('', headers);
+    const items: any[] = Array.isArray(res?.items) ? res.items : [];
+    const inactiveStatuses = ['CANCELLED', 'REJECTED', 'EXPIRED'];
+    const now = Date.now();
+    const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+    const weeklyCount = items.filter((b) => {
+      if (String(b.id) === String(excludeBookingId || '')) return false;
+      if (String(b.mentorId) !== String(userId)) return false;
+      if (inactiveStatuses.includes(String(b.status).toUpperCase())) return false;
+      const createdMs = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      const startMs = b.scheduledStart ? new Date(b.scheduledStart).getTime() : 0;
+      return createdMs >= weekAgo || startMs >= now;
+    }).length;
+    if (weeklyCount >= 1) {
+      throw new ForbiddenException(
+        `Điểm uy tín Người dạy của bạn đang ở mức Cảnh báo (${roleScore}/100). Bạn chỉ được dạy hoặc gửi đề nghị tối đa 1 buổi 1:1 mỗi tuần.`,
+      );
+    }
+  }
+
   // ════════════════════════════════════════════════════════════════
   // TẠO YÊU CẦU BOOKING
   // ════════════════════════════════════════════════════════════════
@@ -80,7 +134,16 @@ export class BookingRoutes {
   async createBooking(@Body() dto: CreateMentorPostBookingDto, @Req() req: any) {
     const userId = this.extractUserId(req);
     if (userId) {
-      await this.moderationClient.assertTrustScoreAllowed(userId, 'LEARNER', 'đặt lịch học 1:1');
+      const headers = this.getAuthHeaders(req);
+      const trust = await this.moderationClient.assertTrustScoreAllowed(
+        userId,
+        'LEARNER',
+        'đặt lịch học 1:1',
+        { blockInWarning: false },
+      );
+      if (trust.isWarning) {
+        await this.assertLearnerWarningQuota(userId, trust.roleScore, headers);
+      }
       const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId });
       if (inActiveGroup) {
         throw new BadRequestException('Bạn đang tham gia phòng học nhóm trực tuyến. Vui lòng rời phòng học trước khi đặt lịch học.');
@@ -98,7 +161,16 @@ export class BookingRoutes {
   async requestMentorPost(@Body() dto: CreateMentorPostBookingDto, @Req() req: any) {
     const userId = this.extractUserId(req);
     if (userId) {
-      await this.moderationClient.assertTrustScoreAllowed(userId, 'LEARNER', 'đặt lịch học 1:1');
+      const headers = this.getAuthHeaders(req);
+      const trust = await this.moderationClient.assertTrustScoreAllowed(
+        userId,
+        'LEARNER',
+        'đặt lịch học 1:1',
+        { blockInWarning: false },
+      );
+      if (trust.isWarning) {
+        await this.assertLearnerWarningQuota(userId, trust.roleScore, headers);
+      }
       const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId });
       if (inActiveGroup) {
         throw new BadRequestException('Bạn đang tham gia phòng học nhóm trực tuyến. Vui lòng rời phòng học trước khi đặt lịch học.');
@@ -116,7 +188,16 @@ export class BookingRoutes {
   async applyLearnerRequest(@Body() dto: CreateLearnerRequestBookingDto, @Req() req: any) {
     const userId = this.extractUserId(req);
     if (userId) {
-      await this.moderationClient.assertTrustScoreAllowed(userId, 'MENTOR', 'gửi đề nghị dạy');
+      const headers = this.getAuthHeaders(req);
+      const trust = await this.moderationClient.assertTrustScoreAllowed(
+        userId,
+        'MENTOR',
+        'gửi đề nghị dạy',
+        { blockInWarning: false },
+      );
+      if (trust.isWarning) {
+        await this.assertMentorWarningQuota(userId, trust.roleScore, headers);
+      }
       const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId });
       if (inActiveGroup) {
         throw new BadRequestException('Bạn đang tham gia phòng học nhóm trực tuyến. Vui lòng rời phòng học trước khi gửi đề nghị dạy.');
@@ -136,13 +217,28 @@ export class BookingRoutes {
   @ApiResponse({ status: 200, description: 'Chấp nhận và ký quỹ thành công', type: BookingResponseDto })
   async acceptBooking(@Param('id') id: string, @Req() req: any) {
     const userId = this.extractUserId(req);
+    const headers = this.getAuthHeaders(req);
     if (userId) {
+      const trust = await this.moderationClient.assertTrustScoreAllowed(
+        userId,
+        'MENTOR',
+        'duyệt lịch học',
+        { blockInWarning: false },
+      );
+      if (trust.mentorScore < 50 || trust.learnerScore < 50) {
+        const booking = await this.bookingClient.getBookingById(id, headers).catch(() => null);
+        if (booking && String(booking.mentorId) === String(userId) && trust.mentorScore < 50) {
+          await this.assertMentorWarningQuota(userId, trust.mentorScore, headers, id);
+        } else if (booking && String(booking.learnerId) === String(userId) && trust.learnerScore < 50) {
+          await this.assertLearnerWarningQuota(userId, trust.learnerScore, headers, id);
+        }
+      }
       const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId });
       if (inActiveGroup) {
         throw new BadRequestException('Bạn đang tham gia phòng học nhóm trực tuyến. Vui lòng rời phòng học trước khi duyệt lịch học.');
       }
     }
-    return this.bookingClient.acceptBooking(id, this.getAuthHeaders(req));
+    return this.bookingClient.acceptBooking(id, headers);
   }
 
   /** POST /bookings/:bookingId/complete — Hoàn thành buổi học & Giải phóng Credit ký quỹ */

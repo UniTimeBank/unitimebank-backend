@@ -548,8 +548,8 @@ export class ModerationService implements OnModuleInit {
       } else if (tierAfter === TrustTier.WARNING && scoreBefore >= 50) {
         const restriction =
           roleType === 'LEARNER'
-            ? 'Quyền đặt lịch học 1:1 của bạn tạm thời bị hạn chế.'
-            : 'Quyền tạo bài dạy và mở lớp học của bạn tạm thời bị khóa.';
+            ? 'Bạn bị giới hạn tối đa 1 yêu cầu tìm người dạy đang mở và 1 lịch học 1:1 đang chờ/đang mở cùng lúc (vẫn có thể tham gia phòng học nhóm).'
+            : 'Quyền mở phòng học nhóm tạm thời bị khóa; bạn được duy trì tối đa 1 bài đăng nhận dạy đang mở và dạy tối đa 1 buổi 1:1 mỗi tuần.';
         this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
           userId,
           title: 'Cảnh báo phân tầng Điểm uy tín',

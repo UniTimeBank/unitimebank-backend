@@ -2,6 +2,14 @@ import { Injectable, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { ClientProxy, ClientProxyFactory, Transport } from '@nestjs/microservices';
 import { firstValueFrom, timeout } from 'rxjs';
 
+export interface TrustScoreCheckResult {
+  mentorScore: number;
+  learnerScore: number;
+  roleScore: number;
+  minScore: number;
+  isWarning: boolean;
+}
+
 @Injectable()
 export class ModerationClient {
   private readonly logger = new Logger(ModerationClient.name);
@@ -44,14 +52,22 @@ export class ModerationClient {
   /**
    * Kiểm tra phân tầng Điểm uy tín theo quy tắc nghiệp vụ:
    * - < 20 điểm (LOCKED): chặn thao tác vì tài khoản bị khóa.
-   * - < 50 điểm (WARNING): khóa quyền mở lớp dạy / hạn chế đặt lịch tương ứng với vai trò.
+   * - 20–49 điểm (WARNING): khóa mở phòng nhóm (blockInWarning: true) hoặc trả về isWarning: true để route áp dụng giới hạn số lượng.
    */
   async assertTrustScoreAllowed(
     userId: string | null | undefined,
     role: 'MENTOR' | 'LEARNER',
     actionLabel: string,
-  ): Promise<void> {
-    if (!userId) return;
+    options?: { blockInWarning?: boolean },
+  ): Promise<TrustScoreCheckResult> {
+    const defaultResult: TrustScoreCheckResult = {
+      mentorScore: 100,
+      learnerScore: 100,
+      roleScore: 100,
+      minScore: 100,
+      isWarning: false,
+    };
+    if (!userId) return defaultResult;
     let res: any = null;
     try {
       res = await firstValueFrom(
@@ -59,7 +75,7 @@ export class ModerationClient {
       );
     } catch (err) {
       this.logger.warn(`Skip trust score check for ${userId} (moderation unavailable): ${err}`);
-      return;
+      return defaultResult;
     }
 
     const mentorScore =
@@ -79,12 +95,15 @@ export class ModerationClient {
     }
 
     const roleScore = role === 'MENTOR' ? mentorScore : learnerScore;
-    if (roleScore < 50) {
+    const isWarning = roleScore < 50;
+    if (isWarning && options?.blockInWarning !== false) {
       const roleName = role === 'MENTOR' ? 'Người dạy' : 'Người học';
       throw new HttpException(
-        `Điểm uy tín ${roleName} của bạn hiện đang ở mức Cảnh báo (${roleScore}/100, yêu cầu tối thiểu 50 điểm). Quyền ${actionLabel} tạm thời bị khóa.`,
+        `Điểm uy tín ${roleName} của bạn hiện đang ở mức Cảnh báo (${roleScore}/100, yêu cầu tối thiểu 50 điểm). Quyền ${actionLabel} tạm thời bị khóa; bạn vẫn có thể dạy 1:1 với giới hạn tối đa 1 buổi/tuần.`,
         HttpStatus.FORBIDDEN,
       );
     }
+
+    return { mentorScore, learnerScore, roleScore, minScore, isWarning };
   }
 }

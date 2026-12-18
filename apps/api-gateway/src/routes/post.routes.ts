@@ -10,6 +10,7 @@ import {
   Req,
   UseGuards,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBody, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { JwtAuthGuard } from '@app/common';
@@ -65,7 +66,23 @@ export class PostMentorRoutes {
   async createMentorPost(@Body() dto: CreateMentorPostDto, @Req() req: any) {
     const mentorId = req.user?.id || req.user?.sub;
 
-    await this.moderationClient.assertTrustScoreAllowed(mentorId, 'MENTOR', 'tạo bài đăng nhận dạy');
+    const trust = await this.moderationClient.assertTrustScoreAllowed(
+      mentorId,
+      'MENTOR',
+      'tạo bài đăng nhận dạy',
+      { blockInWarning: false },
+    );
+    if (trust.isWarning) {
+      const myPosts = await this.postClient.getMyMentorPosts(mentorId, { limit: 50 } as any);
+      const publishedCount = (myPosts?.items || []).filter(
+        (p: any) => String(p.status).toUpperCase() === 'PUBLISHED',
+      ).length;
+      if (publishedCount >= 1) {
+        throw new ForbiddenException(
+          `Điểm uy tín Người dạy của bạn đang ở mức Cảnh báo (${trust.roleScore}/100). Bạn chỉ được duy trì tối đa 1 bài đăng nhận dạy đang mở. Vui lòng đóng bài cũ trước khi tạo mới.`,
+        );
+      }
+    }
 
     const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId: mentorId });
     if (inActiveGroup) {
@@ -185,7 +202,23 @@ export class PostLearnerRoutes {
   async createLearnerRequest(@Body() dto: CreateLearnerRequestDto, @Req() req: any) {
     const learnerId = req.user?.id || req.user?.sub;
 
-    await this.moderationClient.assertTrustScoreAllowed(learnerId, 'LEARNER', 'tạo yêu cầu tìm người dạy');
+    const trust = await this.moderationClient.assertTrustScoreAllowed(
+      learnerId,
+      'LEARNER',
+      'tạo yêu cầu tìm người dạy',
+      { blockInWarning: false },
+    );
+    if (trust.isWarning) {
+      const myRequests = await this.postClient.getMyLearnerRequests(learnerId, { limit: 50 } as any);
+      const openCount = (myRequests?.items || []).filter(
+        (r: any) => String(r.status).toUpperCase() === 'OPEN',
+      ).length;
+      if (openCount >= 1) {
+        throw new ForbiddenException(
+          `Điểm uy tín Người học của bạn đang ở mức Cảnh báo (${trust.roleScore}/100). Bạn chỉ được duy trì tối đa 1 yêu cầu tìm người dạy đang mở. Vui lòng đóng yêu cầu cũ trước khi tạo mới.`,
+        );
+      }
+    }
 
     const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId: learnerId });
     if (inActiveGroup) {
