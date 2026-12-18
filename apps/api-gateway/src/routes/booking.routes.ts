@@ -19,6 +19,7 @@ import {
 } from '@nestjs/swagger';
 import { BookingClient } from '../clients/booking.client';
 import { SessionClient } from '../clients/session.client';
+import { ModerationClient } from '../clients/moderation.client';
 import { notificationEventSubject } from './notification.routes';
 
 import {
@@ -43,6 +44,7 @@ export class BookingRoutes {
     private readonly notificationGateway: NotificationGateway,
     private readonly bookingGateway: BookingGateway,
     private readonly sessionClient: SessionClient,
+    private readonly moderationClient: ModerationClient,
   ) {}
 
   private extractUserId(req: any): string | null {
@@ -78,6 +80,7 @@ export class BookingRoutes {
   async createBooking(@Body() dto: CreateMentorPostBookingDto, @Req() req: any) {
     const userId = this.extractUserId(req);
     if (userId) {
+      await this.moderationClient.assertTrustScoreAllowed(userId, 'LEARNER', 'đặt lịch học 1:1');
       const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId });
       if (inActiveGroup) {
         throw new BadRequestException('Bạn đang tham gia phòng học nhóm trực tuyến. Vui lòng rời phòng học trước khi đặt lịch học.');
@@ -95,6 +98,7 @@ export class BookingRoutes {
   async requestMentorPost(@Body() dto: CreateMentorPostBookingDto, @Req() req: any) {
     const userId = this.extractUserId(req);
     if (userId) {
+      await this.moderationClient.assertTrustScoreAllowed(userId, 'LEARNER', 'đặt lịch học 1:1');
       const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId });
       if (inActiveGroup) {
         throw new BadRequestException('Bạn đang tham gia phòng học nhóm trực tuyến. Vui lòng rời phòng học trước khi đặt lịch học.');
@@ -112,6 +116,7 @@ export class BookingRoutes {
   async applyLearnerRequest(@Body() dto: CreateLearnerRequestBookingDto, @Req() req: any) {
     const userId = this.extractUserId(req);
     if (userId) {
+      await this.moderationClient.assertTrustScoreAllowed(userId, 'MENTOR', 'gửi đề nghị dạy');
       const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId });
       if (inActiveGroup) {
         throw new BadRequestException('Bạn đang tham gia phòng học nhóm trực tuyến. Vui lòng rời phòng học trước khi gửi đề nghị dạy.');

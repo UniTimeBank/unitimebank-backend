@@ -735,7 +735,15 @@ export class AuthService implements OnModuleInit {
     };
   }
 
-  async updateTrustScore(userId: string, newScore: number) {
-    await this.userAccountRepo.update({ id: userId }, { trustScore: newScore });
+  async updateTrustScore(userId: string, newScore: number, shouldLockAccount = false) {
+    const account = await this.userAccountRepo.findOne({ where: { id: userId } });
+    if (!account) return;
+
+    account.trustScore = newScore;
+    if (shouldLockAccount && account.role === Role.USER && account.status !== AccountStatus.LOCKED) {
+      account.status = AccountStatus.LOCKED;
+      await this.refreshTokenRepo.update({ userId, revoked: false }, { revoked: true });
+    }
+    await this.userAccountRepo.save(account);
   }
 }

@@ -449,9 +449,10 @@ export class ModerationService implements OnModuleInit {
   }
 
   private calculateTier(score: number): TrustTier {
-    if (score >= 80) return TrustTier.GOOD;
+    if (score >= 90) return TrustTier.EXCELLENT;
+    if (score >= 70) return TrustTier.GOOD;
     if (score >= 50) return TrustTier.AVERAGE;
-    if (score > 0) return TrustTier.WARNING;
+    if (score >= 20) return TrustTier.WARNING;
     return TrustTier.LOCKED;
   }
 
@@ -466,18 +467,24 @@ export class ModerationService implements OnModuleInit {
     const ts = await this.getOrCreateTrustScore(userId);
     let scoreBefore = 100;
     let scoreAfter = 100;
+    let tierBefore: TrustTier = TrustTier.EXCELLENT;
+    let tierAfter: TrustTier = TrustTier.EXCELLENT;
 
     if (roleType === 'LEARNER') {
       scoreBefore = ts.learnerScore ?? 100;
+      tierBefore = this.calculateTier(scoreBefore);
       scoreAfter = Math.max(0, Math.min(100, scoreBefore + delta));
+      tierAfter = this.calculateTier(scoreAfter);
       ts.learnerScore = scoreAfter;
-      ts.learnerTier = this.calculateTier(scoreAfter);
+      ts.learnerTier = tierAfter;
     } else {
       scoreBefore = ts.mentorScore ?? ts.score ?? 100;
+      tierBefore = this.calculateTier(scoreBefore);
       scoreAfter = Math.max(0, Math.min(100, scoreBefore + delta));
+      tierAfter = this.calculateTier(scoreAfter);
       ts.mentorScore = scoreAfter;
       ts.score = scoreAfter;
-      ts.mentorTier = this.calculateTier(scoreAfter);
+      ts.mentorTier = tierAfter;
       ts.tier = ts.mentorTier;
     }
 
@@ -498,21 +505,58 @@ export class ModerationService implements OnModuleInit {
     });
     await this.trustScoreChangeRepo.save(change);
 
+    const mentorScoreNow = ts.mentorScore ?? ts.score ?? 100;
+    const learnerScoreNow = ts.learnerScore ?? 100;
+    const shouldLockAccount = mentorScoreNow < 20 || learnerScoreNow < 20;
+
     this.logger.log(
-      `Trust score updated for user ${userId} [${roleType}]: ${scoreBefore} -> ${scoreAfter} (${delta > 0 ? '+' : ''}${delta})`,
+      `Trust score updated for user ${userId} [${roleType}]: ${scoreBefore} (${tierBefore}) -> ${scoreAfter} (${tierAfter}) (${delta > 0 ? '+' : ''}${delta})`,
     );
 
-    // Emit event
+    // Emit event (Auth Service will also auto-lock account if shouldLockAccount is true)
     this.rmqClient.emit(MODERATION_EVENTS.TRUST_SCORE_UPDATED, {
       userId,
-      score: ts.mentorScore,
-      mentorScore: ts.mentorScore,
-      learnerScore: ts.learnerScore,
+      score: mentorScoreNow,
+      mentorScore: mentorScoreNow,
+      learnerScore: learnerScoreNow,
+      mentorTier: ts.mentorTier,
+      learnerTier: ts.learnerTier,
       roleType,
       delta,
       reason,
       tier: ts.tier,
+      shouldLockAccount,
     });
+
+    // Notify user when trust tier drops into WARNING (< 50) or LOCKED (< 20)
+    if (tierAfter !== tierBefore) {
+      const roleLabel = roleType === 'LEARNER' ? 'Người học' : 'Người dạy';
+      if (tierAfter === TrustTier.LOCKED) {
+        this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
+          userId,
+          title: 'Tài khoản đã bị khóa do điểm uy tín thấp',
+          content: `Điểm uy tín ${roleLabel} của bạn đã giảm xuống ${scoreAfter}/100 (dưới ngưỡng 20 điểm). Tài khoản đã bị khóa tự động theo quy tắc cộng đồng.`,
+          message: `Điểm uy tín ${roleLabel} của bạn đã giảm xuống ${scoreAfter}/100 (dưới ngưỡng 20 điểm). Tài khoản đã bị khóa tự động theo quy tắc cộng đồng.`,
+          type: 'TRUST_SCORE',
+          kind: 'TRUST_SCORE',
+          metadata: { roleType, scoreAfter, tierAfter },
+        });
+      } else if (tierAfter === TrustTier.WARNING && scoreBefore >= 50) {
+        const restriction =
+          roleType === 'LEARNER'
+            ? 'Quyền đặt lịch học 1:1 của bạn tạm thời bị hạn chế.'
+            : 'Quyền tạo bài dạy và mở lớp học của bạn tạm thời bị khóa.';
+        this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
+          userId,
+          title: 'Cảnh báo phân tầng Điểm uy tín',
+          content: `Điểm uy tín ${roleLabel} của bạn đã giảm xuống ${scoreAfter}/100 (mức Cảnh báo, dưới 50 điểm). ${restriction}`,
+          message: `Điểm uy tín ${roleLabel} của bạn đã giảm xuống ${scoreAfter}/100 (mức Cảnh báo, dưới 50 điểm). ${restriction}`,
+          type: 'TRUST_SCORE',
+          kind: 'TRUST_SCORE',
+          metadata: { roleType, scoreAfter, tierAfter },
+        });
+      }
+    }
 
     return ts;
   }

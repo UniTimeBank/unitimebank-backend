@@ -372,9 +372,10 @@ export class UserProfileService implements OnModuleInit {
   }
 
   private getTrustTier(score: number): string {
-    if (score >= 80) return 'GOOD';
+    if (score >= 90) return 'EXCELLENT';
+    if (score >= 70) return 'GOOD';
     if (score >= 50) return 'AVERAGE';
-    if (score > 0) return 'WARNING';
+    if (score >= 20) return 'WARNING';
     return 'LOCKED';
   }
 
@@ -410,14 +411,16 @@ export class UserProfileService implements OnModuleInit {
     }
 
     if (query.tier) {
-      if (query.tier === 'EXCELLENT' || query.tier === 'GOOD') {
-        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) >= 80');
+      if (query.tier === 'EXCELLENT') {
+        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) >= 90');
+      } else if (query.tier === 'GOOD') {
+        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) >= 70 AND COALESCE(profile.mentorTrustScore, profile.trustScore, 100) < 90');
       } else if (query.tier === 'AVERAGE') {
-        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) >= 50 AND COALESCE(profile.mentorTrustScore, profile.trustScore, 100) < 80');
+        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) >= 50 AND COALESCE(profile.mentorTrustScore, profile.trustScore, 100) < 70');
       } else if (query.tier === 'WARNING') {
-        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) > 0 AND COALESCE(profile.mentorTrustScore, profile.trustScore, 100) < 50');
+        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) >= 20 AND COALESCE(profile.mentorTrustScore, profile.trustScore, 100) < 50');
       } else if (query.tier === 'LOCKED') {
-        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) = 0');
+        qb.andWhere('COALESCE(profile.mentorTrustScore, profile.trustScore, 100) < 20');
       }
     }
 

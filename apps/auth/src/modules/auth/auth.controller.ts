@@ -137,10 +137,24 @@ export class AuthController {
   // ========== RABBITMQ EVENT PATTERN ==========
 
   @EventPattern(MODERATION_EVENTS.TRUST_SCORE_UPDATED)
-  async handleTrustScoreUpdated(@Payload() data: { userId: string; score: number }) {
+  async handleTrustScoreUpdated(
+    @Payload()
+    data: {
+      userId: string;
+      score: number;
+      mentorScore?: number;
+      learnerScore?: number;
+      shouldLockAccount?: boolean;
+    },
+  ) {
     if (!data?.userId) return;
     try {
-      await this.authService.updateTrustScore(data.userId, data.score);
+      const minScore = Math.min(
+        typeof data.mentorScore === 'number' ? data.mentorScore : data.score,
+        typeof data.learnerScore === 'number' ? data.learnerScore : 100,
+      );
+      const shouldLock = Boolean(data.shouldLockAccount) || minScore < 20;
+      await this.authService.updateTrustScore(data.userId, data.score, shouldLock);
     } catch (err) {
       console.error('[AUTH EVENT] Error updating trust score:', err);
     }

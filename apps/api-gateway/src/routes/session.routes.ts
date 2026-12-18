@@ -49,6 +49,7 @@ export class SessionRoutes {
   @ApiOperation({ summary: 'Mentor mở phòng học 1:1 và nhận LiveKit Token' })
   async openOneOnOneRoom(@Param('bookingId') bookingId: string, @Req() req: any) {
     const userId = req.user.id;
+    await this.moderationClient.assertTrustScoreAllowed(userId, 'MENTOR', 'mở lớp học 1:1');
     return this.sessionClient.send('session.openOneOnOne', { userId, bookingId });
   }
 
@@ -89,6 +90,7 @@ export class SessionRoutes {
   @ApiBody({ type: CreateGroupRoomDto })
   async createGroupRoom(@Body() dto: CreateGroupRoomDto, @Req() req: any) {
     const userId = req.user.id;
+    await this.moderationClient.assertTrustScoreAllowed(userId, 'MENTOR', 'mở phòng học nhóm');
     return this.sessionClient.send('session.createGroup', { userId, dto });
   }
 

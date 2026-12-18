@@ -17,6 +17,7 @@ import { PostClient } from '../clients/post.client';
 import { UserClient } from '../clients/user.client';
 import { SessionClient } from '../clients/session.client';
 import { WalletClient } from '../clients/wallet.client';
+import { ModerationClient } from '../clients/moderation.client';
 import { CommunityGateway } from '../gateways/community.gateway';
 import {
   CreateMentorPostDto,
@@ -50,6 +51,7 @@ export class PostMentorRoutes {
     private readonly postClient: PostClient,
     private readonly userClient: UserClient,
     private readonly sessionClient: SessionClient,
+    private readonly moderationClient: ModerationClient,
   ) {}
 
   /** Mentor tạo bài đăng nhận dạy mới */
@@ -62,6 +64,8 @@ export class PostMentorRoutes {
   @ApiResponse({ status: 401, description: 'Chưa đăng nhập' })
   async createMentorPost(@Body() dto: CreateMentorPostDto, @Req() req: any) {
     const mentorId = req.user?.id || req.user?.sub;
+
+    await this.moderationClient.assertTrustScoreAllowed(mentorId, 'MENTOR', 'tạo bài đăng nhận dạy');
 
     const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId: mentorId });
     if (inActiveGroup) {
@@ -168,6 +172,7 @@ export class PostLearnerRoutes {
     private readonly userClient: UserClient,
     private readonly sessionClient: SessionClient,
     private readonly walletClient: WalletClient,
+    private readonly moderationClient: ModerationClient,
   ) {}
 
   /** Learner tạo bài tìm người dạy */
@@ -179,6 +184,8 @@ export class PostLearnerRoutes {
   @ApiResponse({ status: 201, description: 'Tạo yêu cầu thành công', type: LearnerRequestResponseDto })
   async createLearnerRequest(@Body() dto: CreateLearnerRequestDto, @Req() req: any) {
     const learnerId = req.user?.id || req.user?.sub;
+
+    await this.moderationClient.assertTrustScoreAllowed(learnerId, 'LEARNER', 'tạo yêu cầu tìm người dạy');
 
     const inActiveGroup = await this.sessionClient.send('session.checkUserInActiveGroupRoom', { userId: learnerId });
     if (inActiveGroup) {

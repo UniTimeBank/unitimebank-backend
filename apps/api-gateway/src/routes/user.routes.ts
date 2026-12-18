@@ -119,10 +119,10 @@ export class UserRoutes {
   }
 
   private calculateTier(score: number): string {
-    if (score >= 120) return 'EXCELLENT';
-    if (score >= 80) return 'GOOD';
+    if (score >= 90) return 'EXCELLENT';
+    if (score >= 70) return 'GOOD';
     if (score >= 50) return 'AVERAGE';
-    if (score > 0) return 'WARNING';
+    if (score >= 20) return 'WARNING';
     return 'LOCKED';
   }
 
