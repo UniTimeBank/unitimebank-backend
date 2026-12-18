@@ -557,6 +557,7 @@ export class SessionService implements OnModuleInit {
     status: RoomStatus;
     closedAt: Date;
     creditsTransferred: number;
+    escrowFrozen?: boolean;
   }> {
     const booking = await this.getBookingById(bookingId);
     if (!booking) {
@@ -581,36 +582,45 @@ export class SessionService implements OnModuleInit {
     room.closeReason = closeReason || RoomCloseReason.HOST_CLOSED;
     await this.roomRepo.save(room);
 
-    // 1. Giải phóng tiền ký quỹ qua Wallet Service
-    const creditsToTransfer = booking.totalCreditEscrowed || 0;
-    try {
-      await firstValueFrom(
-        this.walletClient
-          .send('wallet.releaseEscrow', {
-            roomId: room.id,
-            bookingId: booking.id,
-            learnerId: booking.learnerId,
-            mentorId: booking.mentorId,
-            creditsTransferred: creditsToTransfer,
-          })
-          .pipe(timeout(8000)),
-      );
-      this.logger.log(
-        `Successfully released escrow of ${creditsToTransfer} credits for booking ${booking.id} to mentor ${booking.mentorId}`,
-      );
-    } catch (err) {
-      this.logger.error(`Failed to release escrow for booking ${booking.id}:`, err);
-    }
+    // 1. Giải phóng tiền ký quỹ qua Wallet Service (TẠM GIỮ nếu buổi học đang bị DISPUTED do học viên report)
+    const isDisputed = String(booking.status).toUpperCase() === 'DISPUTED';
+    let creditsToTransfer = booking.totalCreditEscrowed || 0;
 
-    // 2. Cập nhật trạng thái Booking sang COMPLETED
-    try {
-      await firstValueFrom(
-        this.bookingClient
-          .send('booking.updateStatus', { id: booking.id, status: 'COMPLETED' })
-          .pipe(timeout(5000)),
+    if (isDisputed) {
+      creditsToTransfer = 0;
+      this.logger.warn(
+        `Booking ${booking.id} is DISPUTED. Skipping escrow release pending moderator resolution.`,
       );
-    } catch (err) {
-      this.logger.warn(`Failed to update booking ${booking.id} to COMPLETED:`, err);
+    } else {
+      try {
+        await firstValueFrom(
+          this.walletClient
+            .send('wallet.releaseEscrow', {
+              roomId: room.id,
+              bookingId: booking.id,
+              learnerId: booking.learnerId,
+              mentorId: booking.mentorId,
+              creditsTransferred: creditsToTransfer,
+            })
+            .pipe(timeout(8000)),
+        );
+        this.logger.log(
+          `Successfully released escrow of ${creditsToTransfer} credits for booking ${booking.id} to mentor ${booking.mentorId}`,
+        );
+      } catch (err) {
+        this.logger.error(`Failed to release escrow for booking ${booking.id}:`, err);
+      }
+
+      // 2. Cập nhật trạng thái Booking sang COMPLETED (nếu không có tranh chấp)
+      try {
+        await firstValueFrom(
+          this.bookingClient
+            .send('booking.updateStatus', { id: booking.id, status: 'COMPLETED' })
+            .pipe(timeout(5000)),
+        );
+      } catch (err) {
+        this.logger.warn(`Failed to update booking ${booking.id} to COMPLETED:`, err);
+      }
     }
 
     // 3. Đánh dấu tất cả participants đã rời phòng
@@ -629,6 +639,7 @@ export class SessionService implements OnModuleInit {
       status: RoomStatus.COMPLETED,
       closedAt,
       creditsTransferred: creditsToTransfer,
+      escrowFrozen: isDisputed,
     };
   }
 
@@ -2074,21 +2085,27 @@ export class SessionService implements OnModuleInit {
             room.closeReason = RoomCloseReason.TIME_ELAPSED;
             await this.roomRepo.save(room);
 
-            // 1. Update booking status
-            this.bookingClient.emit('booking.updateStatus', {
-              id: booking.id,
-              status: 'COMPLETED',
-            });
+            // 1 & 2. Nếu buổi học đang bị DISPUTED thì giữ nguyên trạng thái và đóng băng ký quỹ chờ kiểm duyệt
+            const isDisputed = String(booking.status).toUpperCase() === 'DISPUTED';
+            if (isDisputed) {
+              this.logger.warn(
+                `Auto-closed room ${room.id} for DISPUTED booking ${booking.id}. Escrow remains frozen pending review.`,
+              );
+            } else {
+              this.bookingClient.emit('booking.updateStatus', {
+                id: booking.id,
+                status: 'COMPLETED',
+              });
 
-            // 2. Release escrow to mentor
-            const creditsToTransfer = booking.totalCreditEscrowed || 0;
-            this.walletClient.emit('wallet.releaseEscrow', {
-              roomId: room.id,
-              bookingId: booking.id,
-              learnerId: booking.learnerId,
-              mentorId: booking.mentorId,
-              creditsTransferred: creditsToTransfer,
-            });
+              const creditsToTransfer = booking.totalCreditEscrowed || 0;
+              this.walletClient.emit('wallet.releaseEscrow', {
+                roomId: room.id,
+                bookingId: booking.id,
+                learnerId: booking.learnerId,
+                mentorId: booking.mentorId,
+                creditsTransferred: creditsToTransfer,
+              });
+            }
 
             // 3. Mark active participants disconnected
             try {

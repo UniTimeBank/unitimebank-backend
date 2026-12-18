@@ -84,12 +84,16 @@ export class WalletEscrowService {
         if (!learnerId) {
           learnerId = escrow.userId;
         }
-        if (escrow.status === EscrowStatus.HELD) {
-          escrow.status = EscrowStatus.RELEASED;
-          escrow.releasedAt = new Date();
-          escrow.releaseReason = ReleaseReason.SESSION_COMPLETED;
-          await this.escrowRepo.save(escrow);
+        if (escrow.status !== EscrowStatus.HELD) {
+          this.logger.warn(
+            `[releaseEscrow] Escrow for booking ${data.bookingId} already in status ${escrow.status}. Skipping duplicate release.`,
+          );
+          return { success: true, alreadyProcessed: true, creditsTransferred: 0 };
         }
+        escrow.status = EscrowStatus.RELEASED;
+        escrow.releasedAt = new Date();
+        escrow.releaseReason = ReleaseReason.SESSION_COMPLETED;
+        await this.escrowRepo.save(escrow);
       }
     }
 
@@ -201,9 +205,15 @@ export class WalletEscrowService {
     // 1. Cập nhật bản ghi EscrowHold
     if (data.bookingId) {
       const escrow = await this.escrowRepo.findOne({
-        where: { bookingId: data.bookingId, status: EscrowStatus.HELD },
+        where: { bookingId: data.bookingId },
       });
       if (escrow) {
+        if (escrow.status !== EscrowStatus.HELD) {
+          this.logger.warn(
+            `[refundEscrow] Escrow for booking ${data.bookingId} already in status ${escrow.status}. Skipping duplicate refund.`,
+          );
+          return { success: true, alreadyProcessed: true, refundedAmount: 0, fee: 0 };
+        }
         if (!refundAmount || refundAmount <= 0) {
           refundAmount = Number(escrow.amount);
           totalDeduct = refundAmount + fee;

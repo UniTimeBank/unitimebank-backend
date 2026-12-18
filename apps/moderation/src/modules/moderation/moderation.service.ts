@@ -52,6 +52,8 @@ export class ModerationService implements OnModuleInit {
     private readonly rmqClient: ClientProxy,
     @Inject('BOOKING_SERVICE')
     private readonly bookingClient: ClientProxy,
+    @Inject('WALLET_SERVICE')
+    private readonly walletClient: ClientProxy,
   ) { }
 
   async onModuleInit() {
@@ -669,6 +671,50 @@ export class ModerationService implements OnModuleInit {
       }
     }
 
+    // Nếu học viên báo cáo buổi học 1:1 đang diễn ra/đã xác nhận -> chuyển trạng thái sang DISPUTED để tạm giữ Credit ký quỹ
+    if (targetType === ReportTargetType.SESSION && targetId) {
+      try {
+        const booking: any = await firstValueFrom(
+          this.bookingClient.send('booking.findById', { id: targetId }).pipe(timeout(5000)),
+        );
+        if (
+          booking &&
+          String(booking.learnerId) === String(reporterId) &&
+          ['CONFIRMED', 'STARTED'].includes(String(booking.status).toUpperCase())
+        ) {
+          await firstValueFrom(
+            this.bookingClient
+              .send('booking.updateStatus', { id: booking.id, status: 'DISPUTED' })
+              .pipe(timeout(5000)),
+          );
+          const amount = Number(booking.totalCreditEscrowed) || 0;
+          this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
+            userId: booking.learnerId,
+            title: 'Khoản Credit ký quỹ đã được tạm giữ 🛡️',
+            content: `Báo cáo vi phạm của bạn cho buổi học "${booking.title || '1:1'}" đã được tiếp nhận. Khoản ${amount} Credit ký quỹ sẽ được tạm giữ cho đến khi Kiểm duyệt viên xử lý.`,
+            type: 'MODERATION',
+            referenceId: savedReport.id,
+          });
+          if (booking.mentorId && String(booking.mentorId) !== String(booking.learnerId)) {
+            this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
+              userId: booking.mentorId,
+              title: 'Buổi học 1:1 đang có báo cáo tranh chấp ⚠️',
+              content: `Học viên đã gửi báo cáo vi phạm cho buổi học "${booking.title || '1:1'}". Khoản ${amount} Credit ký quỹ tạm thời được giữ lại và chỉ giải ngân sau khi Kiểm duyệt viên xem xét.`,
+              type: 'MODERATION',
+              referenceId: savedReport.id,
+            });
+          }
+          this.logger.log(
+            `[createReport] Marked booking ${booking.id} as DISPUTED (${amount} Credit frozen) for report ${savedReport.id}`,
+          );
+        }
+      } catch (bookingErr) {
+        this.logger.warn(
+          `[createReport] Could not freeze escrow for session ${targetId} (report ${savedReport.id}): ${(bookingErr as any)?.message || bookingErr}`,
+        );
+      }
+    }
+
     this.rmqClient.emit(MODERATION_EVENTS.REPORT_CREATED, {
       reportId: savedReport.id,
       reporterId: savedReport.reporterId,
@@ -736,6 +782,39 @@ export class ModerationService implements OnModuleInit {
           this.getUserSnapshot(r.targetUserId),
         ]);
 
+        let bookingInfo:
+          | {
+              id: string;
+              title?: string;
+              status: string;
+              totalCreditEscrowed: number;
+              mentorId: string;
+              learnerId: string;
+              escrowFrozen: boolean;
+            }
+          | undefined;
+
+        if (r.targetType === ReportTargetType.SESSION && r.targetId) {
+          try {
+            const booking: any = await firstValueFrom(
+              this.bookingClient.send('booking.findById', { id: r.targetId }).pipe(timeout(3000)),
+            );
+            if (booking) {
+              bookingInfo = {
+                id: booking.id,
+                title: booking.title,
+                status: booking.status,
+                totalCreditEscrowed: Number(booking.totalCreditEscrowed) || 0,
+                mentorId: booking.mentorId,
+                learnerId: booking.learnerId,
+                escrowFrozen: String(booking.status).toUpperCase() === 'DISPUTED',
+              };
+            }
+          } catch {
+            // Bỏ qua nếu không thể tải thông tin booking (tránh làm lỗi danh sách báo cáo)
+          }
+        }
+
         const statusMap: Record<string, string> = {
           OPEN: 'PENDING',
           UNDER_REVIEW: 'INVESTIGATING',
@@ -755,6 +834,8 @@ export class ModerationService implements OnModuleInit {
           reportedUserId: r.targetUserId,
           reportedUserName: reported.name,
           reportedUserAvatar: reported.avatar,
+          bookingId: r.targetType === ReportTargetType.SESSION ? r.targetId : undefined,
+          bookingInfo,
           status: statusMap[r.status] || r.status,
           rawStatus: r.status,
           createdAt: r.submittedAt instanceof Date ? r.submittedAt.toISOString() : r.submittedAt,
@@ -793,6 +874,10 @@ export class ModerationService implements OnModuleInit {
       throw new NotFoundException('Không tìm thấy báo cáo vi phạm');
     }
 
+    if (report.status === ReportStatus.RESOLVED || report.status === ReportStatus.REJECTED) {
+      throw new BadRequestException('Báo cáo vi phạm này đã được xử lý trước đó');
+    }
+
     let mappedDecision: ModerationDecisionType = ModerationDecisionType.WARN;
     const rawDecision = String(dto.decisionType || dto.decision || '').toUpperCase();
     if (rawDecision === 'WARNING' || rawDecision === 'WARN') {
@@ -816,6 +901,99 @@ export class ModerationService implements OnModuleInit {
     }
 
     const noteText = dto.note?.trim() || dto.adminNotes?.trim() || undefined;
+
+    // Xử lý khoản Credit ký quỹ đang bị tạm giữ (nếu là báo cáo buổi học 1:1 ở trạng thái DISPUTED)
+    let reporterEscrowNote = '';
+    let targetEscrowNote = '';
+    if (report.targetType === ReportTargetType.SESSION && report.targetId) {
+      const booking: any = await firstValueFrom(
+        this.bookingClient.send('booking.findById', { id: report.targetId }).pipe(timeout(5000)),
+      ).catch((err) => {
+        this.logger.warn(
+          `[resolveReport] Could not fetch booking ${report.targetId}: ${(err as any)?.message || err}`,
+        );
+        return null;
+      });
+
+      const escrowedAmount = Number(booking?.totalCreditEscrowed) || 0;
+      if (
+        booking &&
+        String(booking.status).toUpperCase() === 'DISPUTED' &&
+        escrowedAmount > 0
+      ) {
+        const action =
+          dto.escrowAction ||
+          (mappedDecision === ModerationDecisionType.NO_ACTION
+            ? 'RELEASE_TO_MENTOR'
+            : 'REFUND_TO_LEARNER');
+
+        const isReporterLearner = String(report.reporterId) === String(booking.learnerId);
+        const isTargetMentor = String(report.targetUserId) === String(booking.mentorId);
+
+        if (action === 'RELEASE_TO_MENTOR') {
+          const releaseRes: any = await firstValueFrom(
+            this.walletClient
+              .send('wallet.releaseEscrow', {
+                bookingId: booking.id,
+                learnerId: booking.learnerId,
+                mentorId: booking.mentorId,
+                creditsTransferred: escrowedAmount,
+              })
+              .pipe(timeout(8000)),
+          );
+          if (releaseRes && releaseRes.success === false) {
+            throw new BadRequestException(
+              releaseRes.message || 'Không thể giải ngân khoản Credit ký quỹ cho Người hướng dẫn',
+            );
+          }
+          await firstValueFrom(
+            this.bookingClient
+              .send('booking.updateStatus', { id: booking.id, status: 'COMPLETED' })
+              .pipe(timeout(5000)),
+          );
+          reporterEscrowNote = isReporterLearner
+            ? ` Khoản ${escrowedAmount} Credit ký quỹ đã được giải ngân cho Người hướng dẫn.`
+            : ` Khoản ${escrowedAmount} Credit ký quỹ đã được cộng vào ví của bạn.`;
+          targetEscrowNote = isTargetMentor
+            ? ` Khoản ${escrowedAmount} Credit ký quỹ đã được cộng vào ví của bạn.`
+            : ` Khoản ${escrowedAmount} Credit ký quỹ đã được giải ngân cho Người hướng dẫn.`;
+          this.logger.log(
+            `[resolveReport] Released ${escrowedAmount} escrowed Credit for booking ${booking.id} to mentor ${booking.mentorId}`,
+          );
+        } else if (action === 'REFUND_TO_LEARNER') {
+          const refundRes: any = await firstValueFrom(
+            this.walletClient
+              .send('wallet.refundEscrow', {
+                bookingId: booking.id,
+                learnerId: booking.learnerId,
+                amount: escrowedAmount,
+                reason: 'Hoàn tiền do khiếu nại buổi học 1:1 được chấp nhận',
+                onlyIfHeld: true,
+              })
+              .pipe(timeout(8000)),
+          );
+          if (refundRes && refundRes.success === false) {
+            throw new BadRequestException(
+              refundRes.message || 'Không thể hoàn khoản Credit ký quỹ cho Học viên',
+            );
+          }
+          await firstValueFrom(
+            this.bookingClient
+              .send('booking.updateStatus', { id: booking.id, status: 'CANCELLED' })
+              .pipe(timeout(5000)),
+          );
+          reporterEscrowNote = isReporterLearner
+            ? ` Khoản ${escrowedAmount} Credit ký quỹ đã được hoàn lại vào ví của bạn.`
+            : ` Khoản ${escrowedAmount} Credit ký quỹ đã được hoàn lại cho Học viên.`;
+          targetEscrowNote = isTargetMentor
+            ? ` Khoản ${escrowedAmount} Credit ký quỹ đã được hoàn lại cho Học viên do khiếu nại được chấp nhận.`
+            : ` Khoản ${escrowedAmount} Credit ký quỹ đã được hoàn lại vào ví của bạn.`;
+          this.logger.log(
+            `[resolveReport] Refunded ${escrowedAmount} escrowed Credit for booking ${booking.id} to learner ${booking.learnerId}`,
+          );
+        }
+      }
+    }
 
     const decision = this.decisionRepo.create({
       reportId: dto.reportId,
@@ -881,7 +1059,7 @@ export class ModerationService implements OnModuleInit {
       this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
         userId: report.reporterId,
         title: 'Kết quả xử lý báo cáo vi phạm 🛡️',
-        content: reporterMessage,
+        content: `${reporterMessage}${reporterEscrowNote}`,
         type: 'MODERATION',
         referenceId: report.id,
       });
@@ -903,7 +1081,7 @@ export class ModerationService implements OnModuleInit {
       this.rmqClient.emit(NOTIFICATION_EVENTS.CREATE, {
         userId: report.targetUserId,
         title: 'Thông báo xử lý vi phạm từ Quản trị viên ⚠️',
-        content: targetMessage,
+        content: `${targetMessage}${targetEscrowNote}`,
         type: 'MODERATION',
         referenceId: report.id,
       });

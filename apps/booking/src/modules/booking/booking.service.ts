@@ -856,6 +856,13 @@ export class BookingService implements OnModuleInit, OnModuleDestroy {
       throw new ForbiddenException('Bạn không có quyền xác nhận hoàn thành booking này');
     }
 
+    if (booking.status === BookingStatus.DISPUTED) {
+      this.logger.warn(
+        `[completeBooking] Booking ${booking.id} is DISPUTED. Escrow remains frozen pending moderator review.`,
+      );
+      return booking;
+    }
+
     if (booking.status === BookingStatus.COMPLETED) {
       if (booking.totalCreditEscrowed > 0) {
         try {

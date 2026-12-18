@@ -114,6 +114,14 @@ export class ResolveReportDto {
   @IsOptional()
   @IsNumber()
   suspendDays?: number;
+
+  @ApiPropertyOptional({
+    description: 'Quyết định xử lý khoản Credit ký quỹ đang bị tạm giữ (tranh chấp 1:1)',
+    enum: ['RELEASE_TO_MENTOR', 'REFUND_TO_LEARNER'],
+  })
+  @IsOptional()
+  @IsString()
+  escrowAction?: 'RELEASE_TO_MENTOR' | 'REFUND_TO_LEARNER';
 }
 
 export class ViolationReportResponseDto {
